@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>budget-agent — calculadora de custo de LLM</title>
+<style>
+  :root {
+    --bg: #0d1117; --card: #161b22; --line: #30363d;
+    --fg: #e6edf3; --dim: #8b949e; --accent: #3fb950; --danger: #f85149;
+  }
+  @media (prefers-color-scheme: light) {
+    :root { --bg:#ffffff; --card:#f6f8fa; --line:#d0d7de; --fg:#1f2328; --dim:#59636e; --accent:#1a7f37; --danger:#cf222e; }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 2rem 1rem; background: var(--bg); color: var(--fg);
+    font: 16px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  }
+  main { max-width: 720px; margin: 0 auto; }
+  h1 { font-size: 1.6rem; margin: 0 0 .25rem; }
+  .sub { color: var(--dim); margin: 0 0 2rem; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 1.25rem; margin-bottom: 1.25rem; }
+  label { display: block; font-size: .85rem; color: var(--dim); margin-bottom: .3rem; }
+  .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 1rem; }
+  input, select {
+    width: 100%; padding: .55rem .7rem; border-radius: 6px;
+    border: 1px solid var(--line); background: var(--bg); color: var(--fg); font: inherit;
+  }
+  .out { font-size: 2rem; font-weight: 600; font-variant-numeric: tabular-nums; margin: .5rem 0 0; }
+  .ok { color: var(--accent); } .bad { color: var(--danger); }
+  .verdict { margin-top: .75rem; font-size: .95rem; }
+  table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+  th, td { text-align: left; padding: .45rem .3rem; border-bottom: 1px solid var(--line); }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  code { background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: .1rem .35rem; font-size: .85em; }
+  footer { color: var(--dim); font-size: .85rem; text-align: center; margin-top: 2rem; }
+  a { color: inherit; }
+  .aviso { border-left: 3px solid var(--danger); padding-left: .75rem; color: var(--dim); font-size: .9rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>budget-agent</h1>
+  <p class="sub">Quanto custa a sua conversa com o modelo — e o teto teria sido respeitado?</p>
+
+  <div class="card">
+    <div class="row">
+      <div>
+        <label for="modelo">Modelo</label>
+        <select id="modelo"></select>
+      </div>
+      <div>
+        <label for="entrada">Tokens de entrada</label>
+        <input id="entrada" type="number" min="0" step="100" value="4210">
+      </div>
+      <div>
+        <label for="saida">Tokens de saída</label>
+        <input id="saida" type="number" min="0" step="100" value="380">
+      </div>
+      <div>
+        <label for="rodadas">Rodadas de ferramenta</label>
+        <input id="rodadas" type="number" min="1" max="20" value="3">
+      </div>
+      <div>
+        <label for="teto">Teto (US$)</label>
+        <input id="teto" type="number" min="0" step="0.01" value="0.05">
+      </div>
+    </div>
+
+    <p class="out" id="custo">—</p>
+    <p class="verdict" id="veredito"></p>
+  </div>
+
+  <div class="card">
+    <h2 style="font-size:1rem;margin:0 0 .75rem">Custo por rodada</h2>
+    <table>
+      <thead><tr><th>Rodada</th><th class="num">Tokens acumulados</th><th class="num">Custo acumulado</th></tr></thead>
+      <tbody id="detalhe"></tbody>
+    </table>
+    <p style="color:var(--dim);font-size:.85rem;margin:.9rem 0 0">
+      Cada rodada reenvia a conversa inteira, então o custo cresce de forma <strong>quadrática</strong>.
+      É por isso que a biblioteca checa o orçamento <em>antes</em> de cada chamada, e não depois.
+    </p>
+  </div>
+
+  <div class="card">
+    <p class="aviso">
+      Os preços vêm de <code>pricing.json</code> do repositório e são um ponto de partida.
+      Confira o valor atual na página do seu provedor antes de confiar no número.
+    </p>
+  </div>
+
+  <footer>
+    Cálculo roda inteiro no seu navegador — nenhuma chave, nenhuma requisição.<br>
+    <a href="https://github.com/engdesoftwareg/budget-agent">Código no GitHub</a>
+  </footer>
+</main>
+
+<script>
+// Espelha pricing.json. Mantido embutido para a página funcionar offline.
+const PRECOS = {
+  "MiniMax-M3": { input: 0.30, output: 1.20 },
+  "modelo-de-exemplo-barato": { input: 0.10, output: 0.40 },
+  "modelo-de-exemplo-caro": { input: 3.00, output: 15.00 }
+};
+
+const el = (id) => document.getElementById(id);
+const seletor = el("modelo");
+
+for (const nome of Object.keys(PRECOS)) {
+  const opcao = document.createElement("option");
+  opcao.value = opcao.textContent = nome;
+  seletor.appendChild(opcao);
+}
+
+function usd(valor) {
+  return "US$ " + valor.toFixed(4);
+}
+
+function calcular() {
+  const preco = PRECOS[seletor.value];
+  const entrada = Math.max(0, Number(el("entrada").value) || 0);
+  const saida = Math.max(0, Number(el("saida").value) || 0);
+  const rodadas = Math.max(1, Number(el("rodadas").value) || 1);
+  const teto = Number(el("teto").value) || 0;
+
+  const linhas = [];
+  let tokensEntrada = 0, tokensSaida = 0, custo = 0, estourouEm = 0;
+
+  for (let i = 1; i <= rodadas; i++) {
+    // A rodada i reenvia tudo o que já foi trocado: entrada * i.
+    tokensEntrada += entrada * i;
+    tokensSaida += saida;
+    custo = (tokensEntrada * preco.input + tokensSaida * preco.output) / 1e6;
+    if (!estourouEm && teto > 0 && custo > teto) estourouEm = i;
+    linhas.push({ i, tokens: tokensEntrada + tokensSaida, custo });
+  }
+
+  el("custo").textContent = usd(custo);
+  el("custo").className = "out " + (estourouEm ? "bad" : "ok");
+
+  el("veredito").innerHTML = estourouEm
+    ? "🛑 O <code>Budget</code> teria interrompido na <strong>rodada " + estourouEm +
+      "</strong>, antes de a chamada sair — o teto de " + usd(teto) + " seria ultrapassado."
+    : "✅ Dentro do teto de " + usd(teto) + ". Sobrariam <strong>" + usd(teto - custo) + "</strong>.";
+
+  el("detalhe").innerHTML = linhas.map((l) =>
+    "<tr" + (estourouEm && l.i >= estourouEm ? ' style="color:var(--danger)"' : "") + ">" +
+    "<td>" + l.i + "</td>" +
+    '<td class="num">' + l.tokens.toLocaleString("pt-BR") + "</td>" +
+    '<td class="num">' + usd(l.custo) + "</td></tr>"
+  ).join("");
+}
+
+for (const campo of ["modelo", "entrada", "saida", "rodadas", "teto"]) {
+  el(campo).addEventListener("input", calcular);
+}
+calcular();
+</script>
+</body>
+</html>
