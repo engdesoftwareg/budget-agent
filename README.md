@@ -4,82 +4,84 @@
 [![python](https://img.shields.io/badge/python-3.9%20%7C%203.11%20%7C%203.12-blue)](https://github.com/engdesoftwareg/budget-agent/actions/workflows/tests.yml)
 [![license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-Agente de LLM com ferramentas e **teto de gasto obrigatório**. Sem dependências: só a biblioteca padrão do Python.
+**[▶ Live demo](https://engdesoftwareg.github.io/budget-agent/)** · [Versão em português](README.pt-BR.md)
+
+An LLM agent with tool calling and a **mandatory spending cap**. No dependencies — Python standard library only.
 
 ```bash
-python3 -m budget_agent "Resuma as manchetes de https://example.com" --max-usd 0.05
+python3 -m budget_agent "Summarize the headlines at https://example.com" --max-usd 0.05
 ```
 
-## Problema
+## Problem
 
-Um agente que chama ferramentas entra em laço: modelo → ferramenta → modelo → ferramenta. Cada volta manda a conversa inteira de novo, então o custo cresce de forma **quadrática**, não linear.
+A tool-calling agent runs in a loop: model → tool → model → tool. Every round resends the entire conversation, so cost grows **quadratically**, not linearly.
 
-Um bug de laço infinito num agente não trava a máquina — ele esvazia o crédito da API silenciosamente e você só descobre na fatura. A maioria dos exemplos de agente que se encontra por aí conta os tokens *depois* da chamada, o que é um relatório do prejuízo, não um controle.
+An infinite loop in an agent doesn't freeze your machine — it quietly drains your API credit, and you find out when the invoice arrives. Most agent examples count tokens *after* the call, which is a report of the damage, not a control.
 
-## Solução
+## Solution
 
-O orçamento é verificado **antes** de cada chamada sair, nunca depois:
+The budget is checked **before** each call goes out, never after:
 
 ```python
 from budget_agent import Agent, Budget, ChatClient
 
 budget = Budget(modelo="MiniMax-M3", max_usd=0.05, max_calls=6)
-agente = Agent(client=ChatClient("MiniMax-M3"), budget=budget, ferramentas={"read_url": read_url})
+agent = Agent(client=ChatClient("MiniMax-M3"), budget=budget, ferramentas={"read_url": read_url})
 
-resultado = agente.run("Qual a manchete principal de example.com?")
-print(resultado["reply"], budget.report())
+result = agent.run("What is the top headline on example.com?")
+print(result["reply"], budget.report())
 # chamadas: 3 | tokens: 4210 entrada + 380 saída = 4590 | custo: US$ 0.0017 | restante: US$ 0.0483
 ```
 
-Decisões que valem explicar numa entrevista:
+Design decisions worth defending in an interview:
 
-- **Estimativa pessimista antes, número real depois.** O `check()` projeta o pior caso (conversa atual + `max_output_tokens`) e recusa se estourar; o `record()` corrige com o `usage` que a API devolveu. Errar para mais antes de gastar é barato; errar para menos é que custa.
-- **`Decimal`, nunca `float`.** Dinheiro com ponto flutuante acumula erro a cada soma. Preço é `Decimal` do começo ao fim.
-- **Modelo sem preço é erro, não estimativa.** `price_for()` levanta `ModeloDesconhecido` em vez de assumir zero — cobrar às cegas é pior do que falhar.
-- **Tabela de preços fora do código** (`pricing.json`): preço muda toda hora e não deveria exigir um deploy.
-- **A URL vem do modelo, logo é entrada não confiável.** O `safe_url()` bloqueia `localhost`, faixas privadas (10.x, 192.168.x, 172.16–31.x) e principalmente `169.254.169.254` — o endereço de metadados da AWS/GCP, por onde vazam credenciais de nuvem. Também recusa esquemas como `file://`.
-- **Ferramenta que falha vira mensagem, não crash.** O erro volta para o modelo como resultado da ferramenta, e ele segue com o que tem.
-- **Três tetos independentes:** `max_usd`, `max_tokens` e `max_calls`. Pelo menos um é obrigatório — não existe agente "sem limite" por esquecimento.
+- **Pessimistic estimate before, real numbers after.** `check()` projects the worst case (current conversation + `max_output_tokens`) and refuses if it would exceed the cap; `record()` then corrects it with the `usage` the API actually reported. Overestimating before you spend is cheap; underestimating is what costs money.
+- **`Decimal`, never `float`.** Floating point accumulates error on every addition. Money is `Decimal` end to end.
+- **An unpriced model is an error, not a guess.** `price_for()` raises `ModeloDesconhecido` instead of assuming zero — failing loudly beats billing blindly.
+- **Price table outside the code** (`pricing.json`): prices change often and shouldn't require a deploy.
+- **URLs come from the model, so they are untrusted input.** `safe_url()` blocks `localhost`, private ranges (10.x, 192.168.x, 172.16–31.x) and above all `169.254.169.254` — the AWS/GCP metadata endpoint, the usual path for cloud credential leaks. Schemes like `file://` are rejected too.
+- **A failing tool becomes a message, not a crash.** The error goes back to the model as the tool result, and it continues with what it has.
+- **Three independent caps:** `max_usd`, `max_tokens` and `max_calls`. At least one is required — there is no "unlimited by accident" agent.
 
-> ⚠️ Os valores de `pricing.json` são um ponto de partida. **Confira o preço atual na página do seu provedor** e ajuste antes de confiar no número — a tabela é sua, não minha.
+> ⚠️ The values in `pricing.json` are a starting point. **Check the current prices on your provider's page** and adjust them before trusting the numbers — the table is yours to maintain.
 
-## Como rodar
+## Running it
 
 ```bash
 git clone https://github.com/engdesoftwareg/budget-agent.git
 cd budget-agent
 
-cp .env.example .env       # coloque sua LLM_API_KEY aqui
-export LLM_API_KEY="sua-chave"
+cp .env.example .env       # put your LLM_API_KEY here
+export LLM_API_KEY="your-key"
 
-python3 -m budget_agent "sua pergunta" --max-usd 0.05
+python3 -m budget_agent "your question" --max-usd 0.05
 ```
 
-Opções: `--modelo` · `--max-usd` · `--max-tokens` · `--max-calls` · `--url` (qualquer endpoint compatível com `/v1/chat/completions`: MiniMax, OpenAI, Groq…).
+Options: `--modelo` · `--max-usd` · `--max-tokens` · `--max-calls` · `--url` (any OpenAI-compatible `/v1/chat/completions` endpoint: MiniMax, OpenAI, Groq…).
 
-A chave sai do ambiente ou do `.env`, jamais do código. Quando a API responde erro, o programa mostra só o código HTTP — o corpo da resposta pode ecoar cabeçalhos de autenticação.
+The key comes from the environment or `.env`, never from the code. When the API returns an error, only the HTTP status is shown — the response body can echo authentication headers.
 
-## Testes
+## Tests
 
 ```bash
 pip install -r requirements-dev.txt
 pytest -q
 ```
 
-**42 testes, ~0,1 s, zero chamadas de rede.** O laço do agente é testado com um cliente falso que devolve respostas prontas, então dá para verificar o comportamento com ferramentas, erros e estouro de orçamento sem gastar um centavo nem precisar de chave.
+**44 tests, ~0.1 s, zero network calls.** The agent loop is tested against a fake client that returns canned responses, so tool behaviour, failures and budget overruns can all be verified without spending a cent or needing an API key.
 
-Cobrem: aritmética de custo em `Decimal`, estimativa de tokens, os três tipos de teto (e a garantia de que **nada é cobrado quando a checagem recusa**), execução e falha de ferramentas, limite de rodadas, e 10 URLs maliciosas que o `safe_url()` precisa bloquear.
+They cover: `Decimal` cost arithmetic, token estimation, all three cap types (including the guarantee that **nothing is billed when the check refuses**), tool execution and failure, the round limit, 10 malicious URLs that `safe_url()` must block, and a check that the live demo page never drifts from `pricing.json`.
 
-Esses testes já pagaram: pegaram um bug real em que `file:///etc/passwd` escapava do filtro, porque o código prefixava `https://` às cegas quando não reconhecia o esquema.
+These tests already paid for themselves: they caught a real bug where `file:///etc/passwd` slipped past the filter, because the code blindly prefixed `https://` to anything with an unrecognized scheme.
 
-CI em **Python 3.9, 3.11 e 3.12** a cada push e pull request.
+CI runs on **Python 3.9, 3.11 and 3.12** for every push and pull request.
 
-## Resultado
+## Result
 
-O agente executa o ciclo completo — pergunta, leitura de página, resposta — **sem nunca ultrapassar o teto definido**, e informa ao fim quanto custou, em tokens e em dólares.
+The agent completes the full cycle — question, page read, answer — **without ever crossing the configured cap**, and reports what it cost in both tokens and dollars.
 
-Na prática: um laço infinito de ferramentas para na rodada configurada e levanta `BudgetExceeded`, em vez de continuar queimando crédito até alguém perceber.
+In practice: an infinite tool loop stops at the configured round and raises `BudgetExceeded`, instead of burning credit until somebody notices.
 
-## Licença
+## License
 
 MIT
