@@ -24,6 +24,9 @@ jobs:
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
+          # O projeto não tem requirements.txt (roda só com a stdlib);
+          # sem isso o cache do pip falha procurando um arquivo inexistente.
+          cache-dependency-path: requirements-dev.txt
 
       - name: Instalar dependências
         run: |
